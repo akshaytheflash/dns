@@ -272,3 +272,48 @@ func TestTSIGNotSigned(t *testing.T) {
 
 	axfrTestingSuiteWithMsgNotSigned(t, addrstr, tsigSecretProvider(tsigSecret))
 }
+
+func ErrorOnSecondMessageXfrServer(w ResponseWriter, req *Msg) {
+	first := new(Msg)
+	first.SetReply(req)
+	first.Authoritative = true
+	first.Answer = []RR{xfrSoa}
+	w.WriteMsg(first)
+
+	second := new(Msg)
+	second.SetReply(req)
+	second.Rcode = RcodeServerFailure
+	second.Answer = []RR{xfrA, xfrSoa}
+	w.WriteMsg(second)
+	w.Hijack()
+}
+
+func TestAxfrErrorOnLaterMessage(t *testing.T) {
+	HandleFunc("miek.nl.", ErrorOnSecondMessageXfrServer)
+	defer HandleRemove("miek.nl.")
+
+	s, addrstr, _, err := RunLocalTCPServer(":0")
+	if err != nil {
+		t.Fatalf("unable to run test server: %s", err)
+	}
+	defer s.Shutdown()
+
+	tr := new(Transfer)
+	m := new(Msg)
+	m.SetAxfr("miek.nl.")
+
+	c, err := tr.In(m, addrstr)
+	if err != nil {
+		t.Fatal("failed to zone transfer in", err)
+	}
+
+	var gotErr error
+	for msg := range c {
+		if msg.Error != nil {
+			gotErr = msg.Error
+		}
+	}
+	if gotErr == nil {
+		t.Fatal("expected an error for the SERVFAIL message after the first envelope")
+	}
+}
